@@ -247,7 +247,8 @@
     <h1>Maji Watch</h1>
     <p>Find water that works. Report water that doesn't.</p>
     <div id="stats"><span style="--c:var(--ok)" id="s-ok">0 working</span><span style="--c:var(--warn)" id="s-warn">0
-        reported</span><span style="--c:var(--bad)" id="s-bad">0 broken</span></div>
+        reported</span><span style="--c:var(--bad)" id="s-bad">0 broken</span><span style="--c:#7a8a8d" id="s-unk">0
+        unconfirmed</span></div>
   </header>
   <main>
     <div id="map" role="application" aria-label="Map of water points"></div>
@@ -270,8 +271,8 @@
       </section>
 
       <section id="report">
-        <label for="wp">Water point</label>
-        <select id="wp"></select>
+        <label>Water point</label>
+        <div id="target" class="msg">Tap a water point on the map, then choose Report a problem.</div>
         <label for="issue">What is wrong?</label>
         <select id="issue">
           <option value="broken">Pump or tap is broken</option>
@@ -329,27 +330,75 @@
     const layer = L.layerGroup().addTo(map);
     let lineLayer = null, me = null;
 
+    let ext = [], target = null;
+    function all() {
+      const have = new Set(points.map(p => p.external_id).filter(Boolean));
+      return points.concat(ext.filter(e => !have.has(e.external_id)));
+    }
     function draw() {
       layer.clearLayers();
-      points.forEach(p => {
-        const m = L.circleMarker([p.lat, p.lng], { radius: 10, color: "#fff", weight: 2, fillColor: COLOR[p.status], fillOpacity: 1 }).addTo(layer);
+      const list = all();
+      list.forEach(p => {
+        const col = p.status === "unknown" ? "#7a8a8d" : COLOR[p.status];
+        const m = L.circleMarker([p.lat, p.lng], { radius: p.src ? 7 : 10, color: "#fff", weight: 2, fillColor: col, fillOpacity: 1 }).addTo(layer);
         const box = document.createElement("div");
-        box.innerHTML = `<strong></strong><br><span></span><br>`;
+        box.innerHTML = "<strong></strong><br><span></span><br>";
         box.querySelector("strong").textContent = p.name;
-        box.querySelector("span").textContent = `${p.village || ""} · ${p.status}`;
+        box.querySelector("span").textContent = `${p.village || ""} · ${p.status === "unknown" ? "status unconfirmed" : p.status}${p.seen ? " · surveyed " + p.seen : ""}${p.src ? " · " + p.src : ""}`;
         const b = document.createElement("button"); b.textContent = "Report a problem";
-        b.onclick = () => { $("wp").value = p.id; tab("report"); map.closePopup(); };
+        b.onclick = () => { target = p; $("target").textContent = "Reporting: " + p.name; tab("report"); map.closePopup(); };
         box.appendChild(b); m.bindPopup(box);
       });
-      $("s-ok").textContent = points.filter(p => p.status === "working").length + " working";
-      $("s-warn").textContent = points.filter(p => p.status === "reported").length + " reported";
-      $("s-bad").textContent = points.filter(p => p.status === "broken").length + " broken";
-      $("wp").innerHTML = points.map(p => `<option value="${p.id}">${p.name.replace(/</g, "&lt;")}</option>`).join("");
+      const c = st => list.filter(p => p.status === st).length;
+      $("s-ok").textContent = c("working") + " working";
+      $("s-warn").textContent = c("reported") + " reported";
+      $("s-bad").textContent = c("broken") + " broken";
+      $("s-unk").textContent = c("unknown") + " unconfirmed";
     }
+
+    // Live open data for the area on screen: WPdx (has working / not working) + OpenStreetMap (location only).
+    const WPDX_DATASET = "gihr-buz6";
+    let extKey = "", extP = Promise.resolve();
+    function loadExternal() {
+      if (map.getZoom() < 11) return extP;
+      const bd = map.getBounds(), S = bd.getSouth().toFixed(3), N = bd.getNorth().toFixed(3), W = bd.getWest().toFixed(3), E = bd.getEast().toFixed(3);
+      const key = [S, N, W, E].join(); if (key === extKey) return extP; extKey = key;
+      extP = (async () => {
+        const out = [];
+        await Promise.allSettled([
+          (async () => {
+            const where = encodeURIComponent(`lat_deg between ${S} and ${N} and lon_deg between ${W} and ${E}`);
+            const r = await fetch(`https://data.waterpointdata.org/resource/${WPDX_DATASET}.json?$where=${where}&$limit=500`);
+            if (!r.ok) throw new Error("wpdx");
+            (await r.json()).forEach(x => {
+              const la = +x.lat_deg, lo = +x.lon_deg; if (isNaN(la) || isNaN(lo)) return;
+              out.push({
+                external_id: "wpdx:" + (x.wpdx_id || la + "," + lo), src: "WPdx", name: x.water_source || x.water_tech || "Water point",
+                village: x.clean_adm3 || x.clean_adm2 || "", lat: la, lng: lo, seen: (x.report_date || "").slice(0, 4),
+                status: x.status_id === "Yes" ? "working" : x.status_id === "No" ? "broken" : "unknown"
+              });
+            });
+          })(),
+          (async () => {
+            const bb = `(${S},${W},${N},${E})`;
+            const q = `[out:json][timeout:20];(node["amenity"="drinking_water"]${bb};node["man_made"="water_well"]${bb};node["natural"="spring"]${bb};node["pump"]${bb};);out 300;`;
+            const r = await fetch("https://overpass-api.de/api/interpreter", { method: "POST", body: "data=" + encodeURIComponent(q) });
+            if (!r.ok) throw new Error("osm");
+            (await r.json()).elements.forEach(x => out.push({
+              external_id: "osm:" + x.id, src: "OpenStreetMap",
+              name: (x.tags && x.tags.name) || "Water point (OSM)", village: "", lat: x.lat, lng: x.lon, status: "unknown"
+            }));
+          })()
+        ]);
+        ext = out; draw();
+      })();
+      return extP;
+    }
+    map.on("moveend", loadExternal);
 
     async function loadPoints() {
       if (live) {
-        const { data, error } = await sb.from("water_points").select("id,name,village,lat,lng,status");
+        const { data, error } = await sb.from("water_points").select("id,name,village,lat,lng,status,external_id");
         if (!error && data) points = data;
       }
       draw();
@@ -368,7 +417,7 @@
     const km = (a, b, c, d) => { const R = 6371, t = x => x * Math.PI / 180, h = Math.sin(t(c - a) / 2) ** 2 + Math.cos(t(a)) * Math.cos(t(c)) * Math.sin(t(d - b) / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
 
     function nearestWorking(lat, lng) {
-      const w = points.filter(p => p.status === "working");
+      const w = all().filter(p => p.status === "working");
       if (!w.length) return null;
       if (wasm && w.length <= 2048) {
         const buf = new Float64Array(wasm.memory.buffer, wasm.buffer(), w.length * 2);
@@ -378,14 +427,15 @@
       return w.reduce((a, b) => km(lat, lng, a.lat, a.lng) < km(lat, lng, b.lat, b.lng) ? a : b);
     }
 
-    function showNearest(la, lo, label) {
-      const out = $("nearest"); out.hidden = false;
+    async function showNearest(la, lo, label) {
+      const out = $("nearest"); out.hidden = false; out.textContent = "Looking for water points…";
+      map.setView([la, lo], Math.max(map.getZoom(), 12), { animate: false }); await loadExternal();
       if (me) me.remove(); if (lineLayer) { lineLayer.remove(); lineLayer = null; }
       me = L.marker([la, lo]).addTo(map).bindPopup(label || "Selected spot");
       const n = nearestWorking(la, lo);
-      if (!n) { map.setView([la, lo], 13); out.textContent = "No working water point is listed near this spot yet."; return; }
+      if (!n) { map.setView([la, lo], 13); out.innerHTML = `No water points were found in the open data for this area. That does not mean there is no water here; local points can be added to Maji Watch.`; return; }
       const d = km(la, lo, n.lat, n.lng), nm = n.name.replace(/</g, "&lt;");
-      if (d > 50) { map.setView([la, lo], 12); out.innerHTML = `No water points are listed here yet. The closest working one is ${d.toFixed(0)} km away: ${nm}.`; return; }
+      if (d > 50) { map.setView([la, lo], 12); out.innerHTML = `No water point data has been added for this area yet. That does not mean there is no water here. The closest working point Maji Watch knows about is ${d.toFixed(0)} km away: ${nm}.`; return; }
       lineLayer = L.polyline([[la, lo], [n.lat, n.lng]], { color: "#0d3b44", dashArray: "6 8" }).addTo(map);
       map.fitBounds(lineLayer.getBounds(), { padding: [40, 40] });
       out.innerHTML = `<div class="big">${d.toFixed(2)} km</div>${nm}${n.village ? ", " + n.village.replace(/</g, "&lt;") : ""}`;
@@ -407,7 +457,7 @@
         const r = await fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ug&q=" + encodeURIComponent(q));
         const j = await r.json();
         if (!j.length) { out.textContent = "Place not found. Try another spelling, or pick a spot on the map."; return; }
-        showNearest(+j[0].lat, +j[0].lon, q);
+        await showNearest(+j[0].lat, +j[0].lon, q);
       } catch { out.textContent = "Search failed. Check your connection, or pick a spot on the map."; }
     };
     $("place").addEventListener("keydown", e => { if (e.key === "Enter") $("goBtn").click(); });
@@ -427,7 +477,8 @@
 
     $("send").onclick = async () => {
       const msg = $("rmsg"); msg.hidden = false; msg.textContent = "Sending…";
-      const id = $("wp").value, issue = $("issue").value, note = $("note").value.trim();
+      if (!target) { msg.textContent = "Tap a water point on the map first, then choose Report a problem."; return; }
+      const issue = $("issue").value, note = $("note").value.trim();
       try {
         let photo_url = null;
         const f = $("photo").files[0];
@@ -442,12 +493,12 @@
           } catch { msg.textContent = "Photo could not upload (slow connection). Sending the report without it…"; }
         }
         if (live) {
-          const { error } = await sb.from("reports").insert({ water_point_id: id, issue_type: issue, note: note || null, photo_url });
-          if (error) throw error;
+          const r = target.src
+            ? await sb.rpc("report_point", { p_ext: target.external_id, p_name: target.name, p_lat: target.lat, p_lng: target.lng, p_issue: issue, p_note: note || null, p_photo: photo_url })
+            : await sb.from("reports").insert({ water_point_id: target.id, issue_type: issue, note: note || null, photo_url });
+          if (r.error) throw r.error;
           await loadPoints();
-        } else {
-          points.find(p => p.id === id).status = issue === "contaminated" ? "reported" : "broken"; draw();
-        }
+        } else { target.status = issue === "contaminated" ? "reported" : "broken"; draw(); }
         msg.textContent = "Report sent. Thank you. Officials can now see this water point.";
         $("note").value = ""; $("photo").value = "";
       } catch (e) { msg.textContent = "Could not send: " + (e.message || "check your connection and try again."); }
@@ -497,7 +548,7 @@
     }
     document.querySelectorAll("nav button").forEach(b => b.onclick = () => tab(b.dataset.t));
 
-    loadPoints();
+    loadPoints().then(loadExternal);
   </script>
 </body>
 
