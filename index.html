@@ -390,6 +390,15 @@
       }, () => { out.textContent = "We could not get your location. Allow location access, or tap a point on the map."; }, { enableHighAccuracy: true, timeout: 10000 });
     };
 
+    async function squeeze(file) {
+      const bmp = await createImageBitmap(file);
+      const s = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+      c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+      return new Promise(res => c.toBlob(res, "image/jpeg", 0.6));
+    }
+
     $("send").onclick = async () => {
       const msg = $("rmsg"); msg.hidden = false; msg.textContent = "Sending…";
       const id = $("wp").value, issue = $("issue").value, note = $("note").value.trim();
@@ -397,11 +406,14 @@
         let photo_url = null;
         const f = $("photo").files[0];
         if (live && f) {
-          if (f.size > 4e6) throw new Error("Photo is larger than 4 MB. Choose a smaller photo.");
-          const path = `${crypto.randomUUID()}.${(f.name.split(".").pop() || "jpg").toLowerCase()}`;
-          const up = await sb.storage.from("report-photos").upload(path, f);
-          if (up.error) throw up.error;
-          photo_url = sb.storage.from("report-photos").getPublicUrl(path).data.publicUrl;
+          try {
+            const blob = await squeeze(f);
+            const path = `${crypto.randomUUID()}.jpg`;
+            const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 20000));
+            const up = await Promise.race([sb.storage.from("report-photos").upload(path, blob, { contentType: "image/jpeg" }), timeout]);
+            if (up.error) throw up.error;
+            photo_url = sb.storage.from("report-photos").getPublicUrl(path).data.publicUrl;
+          } catch { msg.textContent = "Photo could not upload (slow connection). Sending the report without it…"; }
         }
         if (live) {
           const { error } = await sb.from("reports").insert({ water_point_id: id, issue_type: issue, note: note || null, photo_url });
