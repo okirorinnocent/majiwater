@@ -443,6 +443,12 @@
         const name = document.createElement("strong"); name.textContent = r.water_points?.name || "Unknown point";
         const meta = document.createElement("small"); meta.textContent = `${r.issue_type}: down ${days(r.created_at)} days` + (r.note ? ` · ${r.note}` : "");
         t.append(name, meta);
+        if (r.photo_url) {
+          const a = document.createElement("a"); a.href = r.photo_url; a.target = "_blank"; a.rel = "noopener";
+          const im = document.createElement("img"); im.src = r.photo_url; im.alt = "Photo attached to this report"; im.loading = "lazy";
+          im.style.cssText = "display:block;margin-top:6px;max-width:140px;border-radius:6px";
+          a.appendChild(im); t.appendChild(a);
+        }
         const b = document.createElement("button"); b.className = "ghost"; b.textContent = "Mark resolved";
         b.onclick = async () => { b.disabled = true; await sb.from("reports").update({ resolved_at: new Date().toISOString() }).eq("id", r.id); await loadPoints(); showPanel(); };
         row.append(t, b); $("list").appendChild(row);
