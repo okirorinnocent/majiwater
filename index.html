@@ -435,7 +435,7 @@
       const n = nearestWorking(la, lo);
       if (!n) { map.setView([la, lo], 13); out.innerHTML = `No water points were found in the open data for this area. That does not mean there is no water here; local points can be added to Maji Watch.`; return; }
       const d = km(la, lo, n.lat, n.lng), nm = n.name.replace(/</g, "&lt;");
-      if (d > 50) { map.setView([la, lo], 12); out.innerHTML = `No water point data has been added for this area yet. That does not mean there is no water here. The closest working point Maji Watch knows about is ${d.toFixed(0)} km away: ${nm}.`; return; }
+      if (d > 50) { map.setView([la, lo], 12); out.innerHTML = `No working water points were found in the open data for this area. That does not mean there is no water here. The closest working point Maji Watch knows about is ${d.toFixed(0)} km away: ${nm}.`; return; }
       lineLayer = L.polyline([[la, lo], [n.lat, n.lng]], { color: "#0d3b44", dashArray: "6 8" }).addTo(map);
       map.fitBounds(lineLayer.getBounds(), { padding: [40, 40] });
       out.innerHTML = `<div class="big">${d.toFixed(2)} km</div>${nm}${n.village ? ", " + n.village.replace(/</g, "&lt;") : ""}`;
