@@ -267,6 +267,7 @@
         <div style="display:flex;gap:8px"><input id="place" placeholder="e.g. Kumi, Soroti, Mbale"><button class="ghost"
             id="goBtn">Go</button></div>
         <button class="ghost" id="pick" style="margin-top:8px">Or pick a spot on the map</button>
+        <p id="src" class="msg" role="status" aria-live="polite">Open data: waiting for map…</p>
         <p id="engine" style="font-size:.8rem;opacity:.6"></p>
       </section>
 
@@ -357,41 +358,153 @@
     }
 
     // Live open data for the area on screen: WPdx (has working / not working) + OpenStreetMap (location only).
-    const WPDX_DATASET = "gihr-buz6";
-    let extKey = "", extP = Promise.resolve();
-    function loadExternal() {
-      if (map.getZoom() < 11) return extP;
-      const bd = map.getBounds(), S = bd.getSouth().toFixed(3), N = bd.getNorth().toFixed(3), W = bd.getWest().toFixed(3), E = bd.getEast().toFixed(3);
-      const key = [S, N, W, E].join(); if (key === extKey) return extP; extKey = key;
-      extP = (async () => {
-        const out = [];
-        await Promise.allSettled([
-          (async () => {
-            const where = encodeURIComponent(`lat_deg between ${S} and ${N} and lon_deg between ${W} and ${E}`);
-            const r = await fetch(`https://data.waterpointdata.org/resource/${WPDX_DATASET}.json?$where=${where}&$limit=500`);
-            if (!r.ok) throw new Error("wpdx");
-            (await r.json()).forEach(x => {
-              const la = +x.lat_deg, lo = +x.lon_deg; if (isNaN(la) || isNaN(lo)) return;
-              out.push({
-                external_id: "wpdx:" + (x.wpdx_id || la + "," + lo), src: "WPdx", name: x.water_source || x.water_tech || "Water point",
-                village: x.clean_adm3 || x.clean_adm2 || "", lat: la, lng: lo, seen: (x.report_date || "").slice(0, 4),
-                status: x.status_id === "Yes" ? "working" : x.status_id === "No" ? "broken" : "unknown"
-              });
+    const WPDX_DATASET = "eqje-vguj";
+    const SOURCE_TIMEOUT = 18000;
+    const OVERPASS_URLS = [
+      "https://overpass-api.de/api/interpreter",
+      "https://overpass.kumi.systems/api/interpreter"
+    ];
+    const sourceState = {
+      wpdx: { loading: false, count: 0, error: "", skipped: false },
+      osm: { loading: false, count: 0, error: "", skipped: false }
+    };
+    let extKey = "", extPendingKey = "", extP = Promise.resolve();
+
+    function renderSourceStatus() {
+      const describe = (label, state) => {
+        if (state.loading) return `${label}: loading…`;
+        if (state.skipped) return `${label}: zoom in to level 11 or closer`;
+        if (state.error) return `${label}: ${state.error}`;
+        return `${label}: ${state.count} points`;
+      };
+      $("src").textContent = `${describe("WPdx+", sourceState.wpdx)} · ${describe("OpenStreetMap", sourceState.osm)}`;
+    }
+
+    async function fetchJSON(url, options) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), SOURCE_TIMEOUT);
+      try {
+        const response = await fetch(url, { ...options, signal: controller.signal });
+        if (!response.ok) {
+          let message = `HTTP ${response.status} ${response.statusText}`.trim();
+          if (response.status === 429) message += " (rate limited)";
+          if (response.status === 504) message += " (gateway timeout)";
+          throw new Error(message);
+        }
+        return await response.json();
+      } catch (error) {
+        if (error.name === "AbortError") throw new Error(`Timed out after ${SOURCE_TIMEOUT / 1000} seconds`);
+        throw error;
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    function wpdxStatus(value) {
+      const status = String(value || "").trim().toLowerCase();
+      if (status === "yes") return "working";
+      if (status === "no") return "broken";
+      return "unknown";
+    }
+
+    async function loadWpdx(south, north, west, east) {
+      const params = new URLSearchParams({
+        "$select": "wpdx_id,lat_deg,lon_deg,status_id,water_source_clean,water_tech_clean,clean_adm3,clean_adm2,report_date",
+        "$where": `lat_deg between ${south} and ${north} and lon_deg between ${west} and ${east}`,
+        "$limit": "5000"
+      });
+      const rows = await fetchJSON(`https://data.waterpointdata.org/resource/${WPDX_DATASET}.json?${params}`, {});
+      if (!Array.isArray(rows)) throw new Error("WPdx+: expected an array response");
+      return rows.reduce((result, row) => {
+        const lat = Number(row.lat_deg), lng = Number(row.lon_deg);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return result;
+        result.push({
+          external_id: `wpdx:${row.wpdx_id || `${lat},${lng}`}`,
+          src: "WPdx+",
+          name: row.water_source_clean || row.water_tech_clean || "Water point",
+          village: row.clean_adm3 || row.clean_adm2 || "",
+          lat, lng,
+          seen: (row.report_date || "").slice(0, 4),
+          status: wpdxStatus(row.status_id)
+        });
+        return result;
+      }, []);
+    }
+
+    async function loadOsm(query) {
+      const errors = [];
+      for (const url of OVERPASS_URLS) {
+        try {
+          const data = await fetchJSON(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+            body: "data=" + encodeURIComponent(query)
+          });
+          if (!data || !Array.isArray(data.elements)) throw new Error("OpenStreetMap: invalid Overpass JSON response");
+          return data.elements.reduce((result, element) => {
+            const location = element.type === "node" ? element : element.center;
+            if (!location || !Number.isFinite(Number(location.lat)) || !Number.isFinite(Number(location.lon))) return result;
+            result.push({
+              external_id: `osm:${element.type}:${element.id}`,
+              src: "OpenStreetMap",
+              name: (element.tags && element.tags.name) || "Water point (OSM)",
+              village: "",
+              lat: Number(location.lat),
+              lng: Number(location.lon),
+              status: "unknown"
             });
-          })(),
-          (async () => {
-            const bb = `(${S},${W},${N},${E})`;
-            const q = `[out:json][timeout:20];(node["amenity"="drinking_water"]${bb};node["man_made"="water_well"]${bb};node["natural"="spring"]${bb};node["pump"]${bb};);out 300;`;
-            const r = await fetch("https://overpass-api.de/api/interpreter", { method: "POST", body: "data=" + encodeURIComponent(q) });
-            if (!r.ok) throw new Error("osm");
-            (await r.json()).elements.forEach(x => out.push({
-              external_id: "osm:" + x.id, src: "OpenStreetMap",
-              name: (x.tags && x.tags.name) || "Water point (OSM)", village: "", lat: x.lat, lng: x.lon, status: "unknown"
-            }));
-          })()
+            return result;
+          }, []);
+        } catch (error) {
+          errors.push(`${new URL(url).hostname}: ${error.message || String(error)}`);
+        }
+      }
+      throw new Error(errors.join(" | "));
+    }
+
+    function loadExternal() {
+      if (map.getZoom() < 11) {
+        extPendingKey = "";
+        sourceState.wpdx = { loading: false, count: 0, error: "", skipped: true };
+        sourceState.osm = { loading: false, count: 0, error: "", skipped: true };
+        ext = [];
+        extKey = "";
+        renderSourceStatus();
+        draw();
+        return Promise.resolve();
+      }
+      const bd = map.getBounds(), S = bd.getSouth().toFixed(6), N = bd.getNorth().toFixed(6), W = bd.getWest().toFixed(6), E = bd.getEast().toFixed(6);
+      const key = [S, N, W, E].join();
+      if (key === extPendingKey) return extP;
+      if (key === extKey && !extPendingKey) return Promise.resolve();
+      extPendingKey = key;
+      sourceState.wpdx = { loading: true, count: 0, error: "", skipped: false };
+      sourceState.osm = { loading: true, count: 0, error: "", skipped: false };
+      renderSourceStatus();
+      const bb = `(${S},${W},${N},${E})`;
+      const query = `[out:json][timeout:15];(nwr["amenity"="drinking_water"]${bb};nwr["man_made"="water_well"]${bb};nwr["natural"="spring"]${bb};nwr["pump"]${bb};);out center 300;`;
+      extP = (async () => {
+        const results = await Promise.all([
+          loadWpdx(S, N, W, E).then(points => ({ points }), error => ({ error })),
+          loadOsm(query).then(points => ({ points }), error => ({ error }))
         ]);
-        ext = out; draw();
-      })();
+        if (extPendingKey !== key) return;
+        sourceState.wpdx = results[0].error
+          ? { loading: false, count: 0, error: results[0].error.message || String(results[0].error), skipped: false }
+          : { loading: false, count: results[0].points.length, error: "", skipped: false };
+        sourceState.osm = results[1].error
+          ? { loading: false, count: 0, error: results[1].error.message || String(results[1].error), skipped: false }
+          : { loading: false, count: results[1].points.length, error: "", skipped: false };
+        ext = [
+          ...(results[0].points || []),
+          ...(results[1].points || [])
+        ];
+        if (!results[0].error && !results[1].error) extKey = key;
+        renderSourceStatus();
+        draw();
+      })().finally(() => {
+        if (extPendingKey === key) extPendingKey = "";
+      });
       return extP;
     }
     map.on("moveend", loadExternal);
@@ -417,7 +530,13 @@
     const km = (a, b, c, d) => { const R = 6371, t = x => x * Math.PI / 180, h = Math.sin(t(c - a) / 2) ** 2 + Math.cos(t(a)) * Math.cos(t(c)) * Math.sin(t(d - b) / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
 
     function nearestWorking(lat, lng) {
-      const w = all().filter(p => p.status === "working");
+      const bounds = map.getBounds();
+      const w = all().filter(p =>
+        p.status === "working" &&
+        Number.isFinite(Number(p.lat)) &&
+        Number.isFinite(Number(p.lng)) &&
+        bounds.contains([Number(p.lat), Number(p.lng)])
+      );
       if (!w.length) return null;
       if (wasm && w.length <= 2048) {
         const buf = new Float64Array(wasm.memory.buffer, wasm.buffer(), w.length * 2);
@@ -432,13 +551,27 @@
       map.setView([la, lo], Math.max(map.getZoom(), 12), { animate: false }); await loadExternal();
       if (me) me.remove(); if (lineLayer) { lineLayer.remove(); lineLayer = null; }
       me = L.marker([la, lo]).addTo(map).bindPopup(label || "Selected spot");
+      const externalCount = sourceState.wpdx.count + sourceState.osm.count;
+      if (externalCount === 0) {
+        const failed = [sourceState.wpdx, sourceState.osm].some(source => source.error);
+        const reason = failed
+          ? `WPdx+: ${sourceState.wpdx.error || `${sourceState.wpdx.count} points`}; OpenStreetMap: ${sourceState.osm.error || `${sourceState.osm.count} points`}.`
+          : "Both WPdx+ and OpenStreetMap returned 0 points.";
+        out.textContent = `No open-data points were loaded for this visible area. ${reason} This does not mean there is no water here.`;
+        return;
+      }
       const n = nearestWorking(la, lo);
-      if (!n) { map.setView([la, lo], 13); out.innerHTML = `No water points were found in the open data for this area. That does not mean there is no water here; local points can be added to Maji Watch.`; return; }
-      const d = km(la, lo, n.lat, n.lng), nm = n.name.replace(/</g, "&lt;");
-      if (d > 50) { map.setView([la, lo], 12); out.innerHTML = `No working water points were found in the open data for this area. That does not mean there is no water here. The closest working point Maji Watch knows about is ${d.toFixed(0)} km away: ${nm}.`; return; }
+      if (!n) {
+        out.textContent = `Open data returned ${externalCount} point${externalCount === 1 ? "" : "s"} for this visible area, but none have confirmed working status here. Unknown status is not treated as working.`;
+        return;
+      }
+      const d = km(la, lo, n.lat, n.lng);
       lineLayer = L.polyline([[la, lo], [n.lat, n.lng]], { color: "#0d3b44", dashArray: "6 8" }).addTo(map);
       map.fitBounds(lineLayer.getBounds(), { padding: [40, 40] });
-      out.innerHTML = `<div class="big">${d.toFixed(2)} km</div>${nm}${n.village ? ", " + n.village.replace(/</g, "&lt;") : ""}`;
+      const distance = document.createElement("div");
+      distance.className = "big";
+      distance.textContent = `${d.toFixed(2)} km`;
+      out.replaceChildren(distance, document.createTextNode(`${n.name}${n.village ? ", " + n.village : ""}`));
     }
 
     $("locate").onclick = () => {
