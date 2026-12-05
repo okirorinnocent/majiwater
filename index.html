@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Maji Watch: find working water points</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700;800&family=Figtree:wght@400;500;600&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+  <style>
+    :root {
+      --lake: #0d3b44;
+      --mist: #eef4f2;
+      --ink: #12262a;
+      --ok: #16808f;
+      --warn: #d99a1c;
+      --bad: #cf4429;
+      --line: #c9d8d5;
+      --card: #fff
+    }
+
+    @media (prefers-color-scheme:dark) {
+      :root {
+        --mist: #0b1d21;
+        --ink: #e6f0ee;
+        --line: #27474d;
+        --card: #122b30
+      }
+    }
+
+    * {
+      box-sizing: border-box
+    }
+
+    html,
+    body {
+      height: 100%;
+      margin: 0
+    }
+
+    body {
+      font: 16px/1.5 Figtree, system-ui, sans-serif;
+      background: var(--mist);
+      color: var(--ink);
+      display: flex;
+      flex-direction: column
+    }
+
+    header {
+      background: var(--lake);
+      color: #fff;
+      padding: 12px 16px;
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap
+    }
+
+    h1 {
+      font: 800 1.5rem/1 "Bricolage Grotesque", sans-serif;
+      margin: 0;
+      letter-spacing: -.02em
+    }
+
+    header p {
+      margin: 0;
+      opacity: .8;
+      font-size: .9rem
+    }
+
+    #stats {
+      margin-left: auto;
+      display: flex;
+      gap: 14px;
+      font-size: .85rem
+    }
+
+    #stats span::before {
+      content: "";
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      margin-right: 5px;
+      background: var(--c)
+    }
+
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr;
+      grid-template-rows: 55% 45%;
+      min-height: 0
+    }
+
+    @media (min-width:860px) {
+      main {
+        grid-template-columns: 1fr 400px;
+        grid-template-rows: 1fr
+      }
+    }
+
+    #map {
+      min-height: 0;
+      z-index: 0
+    }
+
+    aside {
+      background: var(--card);
+      border-top: 1px solid var(--line);
+      overflow: auto;
+      display: flex;
+      flex-direction: column
+    }
+
+    @media (min-width:860px) {
+      aside {
+        border-top: 0;
+        border-left: 1px solid var(--line)
+      }
+    }
+
+    nav {
+      display: flex;
+      border-bottom: 1px solid var(--line);
+      position: sticky;
+      top: 0;
+      background: var(--card);
+      z-index: 2
+    }
+
+    nav button {
+      flex: 1;
+      padding: 12px;
+      border: 0;
+      background: none;
+      font: 600 .95rem Figtree;
+      color: inherit;
+      cursor: pointer;
+      border-bottom: 3px solid transparent
+    }
+
+    nav button[aria-selected=true] {
+      border-color: var(--ok);
+      color: var(--ok)
+    }
+
+    section {
+      padding: 16px;
+      display: none
+    }
+
+    section.on {
+      display: block
+    }
+
+    label {
+      display: block;
+      font-weight: 600;
+      margin: 12px 0 4px
+    }
+
+    select,
+    input,
+    textarea {
+      width: 100%;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      font: inherit;
+      background: var(--mist);
+      color: inherit
+    }
+
+    button.primary {
+      margin-top: 14px;
+      width: 100%;
+      padding: 12px;
+      border: 0;
+      border-radius: 6px;
+      background: var(--ok);
+      color: #fff;
+      font: 600 1rem Figtree;
+      cursor: pointer
+    }
+
+    button.ghost {
+      padding: 8px 12px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: none;
+      color: inherit;
+      font: inherit;
+      cursor: pointer
+    }
+
+    :focus-visible {
+      outline: 3px solid var(--warn);
+      outline-offset: 2px
+    }
+
+    .msg {
+      margin-top: 12px;
+      padding: 10px;
+      border-radius: 6px;
+      background: var(--mist);
+      font-size: .95rem
+    }
+
+    .row {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      align-items: center;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--line)
+    }
+
+    .row small {
+      display: block;
+      opacity: .7
+    }
+
+    .big {
+      font: 800 1.4rem "Bricolage Grotesque";
+      margin: 6px 0
+    }
+
+    .leaflet-popup-content button {
+      margin-top: 6px;
+      padding: 6px 10px;
+      border: 0;
+      border-radius: 5px;
+      background: var(--lake);
+      color: #fff;
+      cursor: pointer
+    }
+  </style>
+</head>
+
+<body>
+  <header>
+    <h1>Maji Watch</h1>
+    <p>Find water that works. Report water that doesn't.</p>
+    <div id="stats"><span style="--c:var(--ok)" id="s-ok">0 working</span><span style="--c:var(--warn)" id="s-warn">0
+        reported</span><span style="--c:var(--bad)" id="s-bad">0 broken</span></div>
+  </header>
+  <main>
+    <div id="map" role="application" aria-label="Map of water points"></div>
+    <aside>
+      <nav role="tablist">
+        <button role="tab" aria-selected="true" data-t="find">Find water</button>
+        <button role="tab" aria-selected="false" data-t="report">Report a problem</button>
+        <button role="tab" aria-selected="false" data-t="staff">Officials</button>
+      </nav>
+
+      <section id="find" class="on">
+        <p>Tap Find nearest to see the closest water point that is working right now.</p>
+        <button class="primary" id="locate">Find nearest working water point</button>
+        <div id="nearest" class="msg" hidden></div>
+        <p id="engine" style="font-size:.8rem;opacity:.6"></p>
+      </section>
+
+      <section id="report">
+        <label for="wp">Water point</label>
+        <select id="wp"></select>
+        <label for="issue">What is wrong?</label>
+        <select id="issue">
+          <option value="broken">Pump or tap is broken</option>
+          <option value="dry">No water coming out</option>
+          <option value="contaminated">Water looks or smells unsafe</option>
+          <option value="other">Something else</option>
+        </select>
+        <label for="note">Details (optional)</label>
+        <textarea id="note" rows="3" maxlength="500"></textarea>
+        <label for="photo">Photo (optional)</label>
+        <input id="photo" type="file" accept="image/*">
+        <button class="primary" id="send">Send report</button>
+        <div id="rmsg" class="msg" hidden></div>
+      </section>
+
+      <section id="staff">
+        <div id="login">
+          <label for="em">Email</label><input id="em" type="email" autocomplete="username">
+          <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password">
+          <button class="primary" id="signin">Sign in</button>
+          <div id="lmsg" class="msg" hidden></div>
+        </div>
+        <div id="panel" hidden>
+          <div class="big" id="openCount"></div>
+          <div id="list"></div>
+          <button class="ghost" id="signout" style="margin-top:14px">Sign out</button>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+  <script>
+    // 1. Paste your Supabase project values here (Project Settings > API). The anon key is safe in the browser.
+    const CFG = {url: "https://oggnhlnsfgfcfgppuvuh.supabase.co", key: "sb_publishable_u0f65Ghe6cQjFubMF0Q1wQ_--Q9FJM8"};
+
+    const live = !CFG.url.startsWith("YOUR");
+    const sb = live ? supabase.createClient(CFG.url, CFG.key) : null;
+    const COLOR = {working: "#16808f", reported: "#d99a1c", broken: "#cf4429"};
+    const $ = id => document.getElementById(id);
+
+    // Demo data (used until Supabase is configured)
+    let points = [
+      {id: "1", name: "Nyamitanga borehole", village: "Nyamitanga", lat: -0.6102, lng: 30.6479, status: "working"},
+      {id: "2", name: "Kakoba spring", village: "Kakoba", lat: -0.6213, lng: 30.6561, status: "broken"},
+      {id: "3", name: "Ruharo tap stand", village: "Ruharo", lat: -0.5988, lng: 30.6612, status: "working"},
+      {id: "4", name: "Kamukuzi borehole", village: "Kamukuzi", lat: -0.6150, lng: 30.6390, status: "reported"},
+      {id: "5", name: "Biharwe well", village: "Biharwe", lat: -0.6420, lng: 30.6700, status: "working"},
+      {id: "6", name: "Rwebikona spring", village: "Rwebikona", lat: -0.5890, lng: 30.6350, status: "working"}
+    ];
+
+    const map = L.map("map").setView([-0.6072, 30.6545], 13);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19, attribution: "&copy; OpenStreetMap"}).addTo(map);
+    const layer = L.layerGroup().addTo(map);
+    let lineLayer = null, me = null;
+
+    function draw() {
+      layer.clearLayers();
+      points.forEach(p => {
+        const m = L.circleMarker([p.lat, p.lng], {radius: 10, color: "#fff", weight: 2, fillColor: COLOR[p.status], fillOpacity: 1}).addTo(layer);
+        const box = document.createElement("div");
+        box.innerHTML = `<strong></strong><br><span></span><br>`;
+        box.querySelector("strong").textContent = p.name;
+        box.querySelector("span").textContent = `${p.village || ""} · ${p.status}`;
+        const b = document.createElement("button"); b.textContent = "Report a problem";
+        b.onclick = () => {$("wp").value = p.id; tab("report"); map.closePopup();};
+        box.appendChild(b); m.bindPopup(box);
+      });
+      $("s-ok").textContent = points.filter(p => p.status === "working").length + " working";
+      $("s-warn").textContent = points.filter(p => p.status === "reported").length + " reported";
+      $("s-bad").textContent = points.filter(p => p.status === "broken").length + " broken";
+      $("wp").innerHTML = points.map(p => `<option value="${p.id}">${p.name.replace(/</g, "&lt;")}</option>`).join("");
+    }
+
+    async function loadPoints() {
+      if (live) {
+        const {data, error} = await sb.from("water_points").select("id,name,village,lat,lng,status");
+        if (!error && data) points = data;
+      }
+      draw();
+    }
+
+    // Nearest working point: C compiled to WebAssembly if nearest.wasm exists, otherwise plain JS
+    let wasm = null;
+    (async () => {
+      try {
+        const r = await fetch("nearest.wasm"); if (!r.ok) throw 0;
+        wasm = (await WebAssembly.instantiate(await r.arrayBuffer())).instance.exports;
+        $("engine").textContent = "Distance search: C / WebAssembly";
+      } catch {$("engine").textContent = "Distance search: JavaScript";}
+    })();
+
+    const km = (a, b, c, d) => {const R = 6371, t = x => x * Math.PI / 180, h = Math.sin(t(c - a) / 2) ** 2 + Math.cos(t(a)) * Math.cos(t(c)) * Math.sin(t(d - b) / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h));};
+
+    function nearestWorking(lat, lng) {
+      const w = points.filter(p => p.status === "working");
+      if (!w.length) return null;
+      if (wasm && w.length <= 2048) {
+        const buf = new Float64Array(wasm.memory.buffer, wasm.buffer(), w.length * 2);
+        w.forEach((p, i) => {buf[2 * i] = p.lat; buf[2 * i + 1] = p.lng;});
+        return w[wasm.nearest(w.length, lat, lng, Math.cos(lat * Math.PI / 180))];
+      }
+      return w.reduce((a, b) => km(lat, lng, a.lat, a.lng) < km(lat, lng, b.lat, b.lng) ? a : b);
+    }
+
+    $("locate").onclick = () => {
+      const out = $("nearest"); out.hidden = false; out.textContent = "Finding your position…";
+      if (!navigator.geolocation) {out.textContent = "Location is not available on this device. Tap a point on the map instead."; return;}
+      navigator.geolocation.getCurrentPosition(pos => {
+        const {latitude: la, longitude: lo} = pos.coords;
+        const n = nearestWorking(la, lo);
+        if (me) me.remove(); if (lineLayer) lineLayer.remove();
+        me = L.marker([la, lo]).addTo(map).bindPopup("You are here");
+        if (!n) {out.textContent = "No working water point is listed in this area. Report this gap to your local officials."; return;}
+        const d = km(la, lo, n.lat, n.lng);
+        lineLayer = L.polyline([[la, lo], [n.lat, n.lng]], {color: "#0d3b44", dashArray: "6 8"}).addTo(map);
+        map.fitBounds(lineLayer.getBounds(), {padding: [40, 40]});
+        out.innerHTML = `<div class="big">${d.toFixed(2)} km</div>${n.name.replace(/</g, "&lt;")}${n.village ? ", " + n.village.replace(/</g, "&lt;") : ""}`;
+      }, () => {out.textContent = "We could not get your location. Allow location access, or tap a point on the map.";}, {enableHighAccuracy: true, timeout: 10000});
+    };
+
+    $("send").onclick = async () => {
+      const msg = $("rmsg"); msg.hidden = false; msg.textContent = "Sending…";
+      const id = $("wp").value, issue = $("issue").value, note = $("note").value.trim();
+      try {
+        let photo_url = null;
+        const f = $("photo").files[0];
+        if (live && f) {
+          if (f.size > 4e6) throw new Error("Photo is larger than 4 MB. Choose a smaller photo.");
+          const path = `${crypto.randomUUID()}.${(f.name.split(".").pop() || "jpg").toLowerCase()}`;
+          const up = await sb.storage.from("report-photos").upload(path, f);
+          if (up.error) throw up.error;
+          photo_url = sb.storage.from("report-photos").getPublicUrl(path).data.publicUrl;
+        }
+        if (live) {
+          const {error} = await sb.from("reports").insert({water_point_id: id, issue_type: issue, note: note || null, photo_url});
+          if (error) throw error;
+          await loadPoints();
+        } else {
+          points.find(p => p.id === id).status = issue === "contaminated" ? "reported" : "broken"; draw();
+        }
+        msg.textContent = "Report sent. Thank you. Officials can now see this water point.";
+        $("note").value = ""; $("photo").value = "";
+      } catch (e) {msg.textContent = "Could not send: " + (e.message || "check your connection and try again.");}
+    };
+
+    // Officials
+    const days = d => Math.max(0, Math.floor((Date.now() - new Date(d)) / 864e5));
+    async function showPanel() {
+      const {data: {session}} = live ? await sb.auth.getSession() : {data: {session: null}};
+      $("login").hidden = !!session; $("panel").hidden = !session;
+      if (!session) return;
+      const {data, error} = await sb.from("reports").select("id,issue_type,note,photo_url,created_at,water_points(name,village)").is("resolved_at", null).order("created_at");
+      if (error) {$("list").textContent = error.message; return;}
+      $("openCount").textContent = `${data.length} open ${data.length === 1 ? "report" : "reports"}`;
+      $("list").innerHTML = "";
+      data.forEach(r => {
+        const row = document.createElement("div"); row.className = "row";
+        const t = document.createElement("div");
+        const name = document.createElement("strong"); name.textContent = r.water_points?.name || "Unknown point";
+        const meta = document.createElement("small"); meta.textContent = `${r.issue_type}: down ${days(r.created_at)} days` + (r.note ? ` · ${r.note}` : "");
+        t.append(name, meta);
+        const b = document.createElement("button"); b.className = "ghost"; b.textContent = "Mark resolved";
+        b.onclick = async () => {b.disabled = true; await sb.from("reports").update({resolved_at: new Date().toISOString()}).eq("id", r.id); await loadPoints(); showPanel();};
+        row.append(t, b); $("list").appendChild(row);
+      });
+    }
+    $("signin").onclick = async () => {
+      const m = $("lmsg"); m.hidden = false;
+      if (!live) {m.textContent = "Connect Supabase first (see README). Officials sign in with a Supabase Auth account."; return;}
+      const {error} = await sb.auth.signInWithPassword({email: $("em").value, password: $("pw").value});
+      m.textContent = error ? "Sign-in failed: " + error.message : ""; m.hidden = !error;
+      if (!error) showPanel();
+    };
+    $("signout").onclick = async () => {await sb.auth.signOut(); showPanel();};
+
+    // Tabs
+    function tab(name) {
+      document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.t === name));
+      document.querySelectorAll("aside section").forEach(s => s.classList.toggle("on", s.id === name));
+      if (name === "staff") showPanel();
+    }
+    document.querySelectorAll("nav button").forEach(b => b.onclick = () => tab(b.dataset.t));
+
+    loadPoints();
+  </script>
+</body>
+
+</html>
